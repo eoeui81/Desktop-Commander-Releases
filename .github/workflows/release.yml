@@ -1,0 +1,39 @@
+name: Publish signed Windows installer
+on:
+  push:
+    tags: ['v*-build.*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and publish the two distribution files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v[0-9.]+-build\.\d+$') { throw 'Invalid tag.' }
+          $request = (git for-each-ref --format='%(contents)' "refs/tags/$tag" | Out-String) | ConvertFrom-Json
+          foreach ($url in @($request.metadata,$request.installer)) {
+            $uri = [uri]$url
+            if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'release-assets.githubusercontent.com') { throw 'Unexpected asset host.' }
+          }
+          Invoke-WebRequest $request.metadata -OutFile update.json
+          $envelope = Get-Content update.json -Raw | ConvertFrom-Json
+          $bytes = [Convert]::FromBase64String($envelope.payload)
+          $key = [Security.Cryptography.RSA]::Create()
+          $key.FromXmlString((Get-Content .github/update-public-key.txt -Raw))
+          if (!$key.VerifyData($bytes,[Convert]::FromBase64String($envelope.signature),'SHA256',[Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Invalid signature.' }
+          $release = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+          if ($release.product -cne 'Desktop Commander' -or $release.file -notmatch '^DesktopCommander_[0-9.]+_NewPC_Setup\.exe$' -or $tag -ne "v$($release.version)-build.$($release.build)") { throw 'Invalid signed release.' }
+          Invoke-WebRequest $request.installer -OutFile $release.file
+          if ((Get-FileHash $release.file).Hash -ne $release.sha256) { throw 'Installer digest mismatch.' }
+          gh release create $tag $release.file update.json --verify-tag --latest --title "Desktop Commander $($release.version) (build $($release.build))" --notes "Windows installer and signed update information."
+          if ($LASTEXITCODE) { throw 'Publication failed.' }
