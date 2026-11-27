@@ -1,5 +1,10 @@
 name: Publish signed Windows installer
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        description: Existing signed release request tag
   push:
     tags: ['v*-build.*']
 permissions:
@@ -15,12 +20,15 @@ jobs:
       - name: Verify and publish the two distribution files
         shell: pwsh
         env:
+          DISPATCH_TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = $env:GITHUB_REF_NAME
+          $tag = if ($env:DISPATCH_TAG) { $env:DISPATCH_TAG } else { $env:GITHUB_REF_NAME }
           if ($tag -notmatch '^v[0-9.]+-build\.\d+$') { throw 'Invalid tag.' }
-          $request = (git for-each-ref --format='%(contents)' "refs/tags/$tag" | Out-String) | ConvertFrom-Json
+          $tagObject = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha
+          if ($LASTEXITCODE) { throw 'Release request lookup failed.' }
+          $request = (gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$tagObject" --jq .message | Out-String) | ConvertFrom-Json
           foreach ($url in @($request.metadata,$request.installer)) {
             $uri = [uri]$url
             if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'release-assets.githubusercontent.com') { throw 'Unexpected asset host.' }
